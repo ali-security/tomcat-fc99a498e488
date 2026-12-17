@@ -286,12 +286,6 @@ public class OpenSSLContext implements org.apache.tomcat.util.net.SSLContext {
                 // Set certificate chain file
                 SSLContext.setCertificateChainFile(ctx,
                         SSLHostConfig.adjustRelativePath(certificate.getCertificateChainFile()), false);
-                // Set revocation
-                SSLContext.setCARevocation(ctx,
-                        SSLHostConfig.adjustRelativePath(
-                                sslHostConfig.getCertificateRevocationListFile()),
-                        SSLHostConfig.adjustRelativePath(
-                                sslHostConfig.getCertificateRevocationListPath()));
             } else {
                 x509KeyManager = chooseKeyManager(kms);
                 String alias = certificate.getCertificateKeyAlias();
@@ -364,6 +358,16 @@ public class OpenSSLContext implements org.apache.tomcat.util.net.SSLContext {
                 SSLContext.setCACertificate(ctx,
                         SSLHostConfig.adjustRelativePath(sslHostConfig.getCaCertificateFile()),
                         SSLHostConfig.adjustRelativePath(sslHostConfig.getCaCertificatePath()));
+                // Set revocation for every certificate type (not only PEM
+                // certificates). This must follow setCACertificate() as older
+                // tcnative versions apply the CRL flags to the store that
+                // setCACertificate() initialises. When custom trust managers
+                // are used, the CRL is enforced by the JSSE trust manager.
+                SSLContext.setCARevocation(ctx,
+                        SSLHostConfig.adjustRelativePath(
+                                sslHostConfig.getCertificateRevocationListFile()),
+                        SSLHostConfig.adjustRelativePath(
+                                sslHostConfig.getCertificateRevocationListPath()));
             }
 
             if (negotiableProtocols != null && negotiableProtocols.size() > 0) {

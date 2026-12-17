@@ -26,6 +26,7 @@ import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.Enumeration;
 import java.util.Locale;
 
 import javax.net.ssl.KeyManager;
@@ -43,6 +44,9 @@ import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
+import org.junit.Assert;
+import org.junit.Assume;
+
 import org.apache.catalina.Context;
 import org.apache.catalina.authenticator.SSLAuthenticator;
 import org.apache.catalina.connector.Connector;
@@ -56,6 +60,7 @@ import org.apache.tomcat.jni.SSL;
 import org.apache.tomcat.util.descriptor.web.LoginConfig;
 import org.apache.tomcat.util.descriptor.web.SecurityCollection;
 import org.apache.tomcat.util.descriptor.web.SecurityConstraint;
+import org.apache.tomcat.util.net.openssl.OpenSSLImplementation;
 
 public final class TesterSupport {
 
@@ -70,6 +75,13 @@ public final class TesterSupport {
     public static final String JKS_KEY_PASS = "tomcatpass";
     public static final String LOCALHOST_CERT_PEM = SSL_DIR + "localhost-cert.pem";
     public static final String LOCALHOST_KEY_PEM = SSL_DIR + "localhost-key.pem";
+    public static final String CRL_CA_ALIAS = "crl-ca";
+    public static final String CRL_CA_JKS = SSL_DIR + CRL_CA_ALIAS + ".jks";
+    public static final String CRL_CA_CERT_PEM = SSL_DIR + CRL_CA_ALIAS + "-cert.pem";
+    public static final String CLIENT_CRL_JKS = SSL_DIR + "user2-crl.jks";
+    public static final String CLIENT_CRL_VALID_JKS = SSL_DIR + "user3-crl.jks";
+    public static final String EMPTY_CRL = SSL_DIR + "empty-crl.pem";
+    public static final String POPULATED_CRL = SSL_DIR + "populated-crl.pem";
     public static final boolean OPENSSL_AVAILABLE;
     public static final int OPENSSL_VERSION;
 
@@ -148,10 +160,37 @@ public final class TesterSupport {
         tomcat.getConnector().setProperty("SSLEnabled", "true");
     }
 
+    public static void configureSSLImplementation(Tomcat tomcat, String sslImplementationName,
+            boolean useOpenSSL) {
+        String protocol = tomcat.getConnector().getProtocolHandlerClassName();
+        if (protocol.contains("Apr")) {
+            // The APR connector always uses OpenSSL
+            Assume.assumeTrue("The APR connector only supports the OpenSSL implementation",
+                    OpenSSLImplementation.class.getName().equals(sslImplementationName));
+            return;
+        }
+        try {
+            Class.forName(sslImplementationName);
+        } catch (Exception e) {
+            Assume.assumeNoException(e);
+        }
+        if (useOpenSSL && OpenSSLImplementation.class.getName().equals(sslImplementationName)) {
+            AprLifecycleListener listener = new AprLifecycleListener();
+            Assume.assumeTrue(AprLifecycleListener.isAprAvailable());
+            StandardServer server = (StandardServer) tomcat.getServer();
+            server.addLifecycleListener(listener);
+        }
+        Assert.assertTrue(tomcat.getConnector().setProperty("sslImplementationName", sslImplementationName));
+    }
+
     protected static KeyManager[] getUser1KeyManagers() throws Exception {
+        return getUserKeyManagers(CLIENT_JKS);
+    }
+
+    protected static KeyManager[] getUserKeyManagers(String keyStore) throws Exception {
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(
                 KeyManagerFactory.getDefaultAlgorithm());
-        kmf.init(getKeyStore(CLIENT_JKS), JKS_PASS.toCharArray());
+        kmf.init(getKeyStore(keyStore), JKS_PASS.toCharArray());
         KeyManager[] managers = kmf.getKeyManagers();
         KeyManager manager;
         for (int i=0; i < managers.length; i++) {
@@ -173,9 +212,13 @@ public final class TesterSupport {
     }
 
     protected static void configureClientSsl() {
+        configureClientSsl(CLIENT_JKS);
+    }
+
+    protected static void configureClientSsl(String keyStore) {
         try {
             SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(TesterSupport.getUser1KeyManagers(),
+            sc.init(TesterSupport.getUserKeyManagers(keyStore),
                     TesterSupport.getTrustManagers(),
                     null);
             javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(sc.getSocketFactory());
@@ -227,6 +270,10 @@ public final class TesterSupport {
     }
 
     protected static void configureClientCertContext(Tomcat tomcat) {
+        configureClientCertContext(tomcat, CLIENT_JKS);
+    }
+
+    protected static void configureClientCertContext(Tomcat tomcat, String... keyStores) {
         TesterSupport.initSsl(tomcat);
 
         // Need a web application with a protected and unprotected URL
@@ -257,17 +304,24 @@ public final class TesterSupport {
             // Ignore
         }
 
-        String cn = "NOTFOUND";
-        try {
-            KeyStore ks = getKeyStore(CLIENT_JKS);
-            X509Certificate cert = (X509Certificate)ks.getCertificate(CLIENT_ALIAS);
-            cn = cert.getSubjectDN().getName();
-        } catch (Exception ex) {
-            // Ignore
-        }
+        // Add the user for each certificate in each key store to the realm and
+        // assign each user the standard role
+        for (String keyStore : keyStores) {
+            try {
+                KeyStore ks = getKeyStore(keyStore);
+                Enumeration<String> aliases = ks.aliases();
+                while (aliases.hasMoreElements()) {
+                    String alias = aliases.nextElement();
+                    X509Certificate cert = (X509Certificate)ks.getCertificate(alias);
+                    String cn = cert.getSubjectDN().getName();
 
-        realm.addUser(cn, "not used");
-        realm.addUserRole(cn, ROLE);
+                    realm.addUser(cn, "not used");
+                    realm.addUserRole(cn, ROLE);
+                }
+            } catch (Exception ex) {
+                // Ignore
+            }
+        }
         ctx.setRealm(realm);
 
         // Configure the authenticator
