@@ -72,6 +72,11 @@ public class WriteBuffer {
     }
 
 
+    void clear() {
+        buffers.clear();
+    }
+
+
     /**
      * Create an array of ByteBuffers from the current WriteBuffer, prefixing
      * that array with the provided ByteBuffers.
