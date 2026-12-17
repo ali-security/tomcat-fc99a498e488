@@ -77,21 +77,42 @@ public class TestFileStore extends LoggingBaseTest {
     }
 
 
+    /*
+     * The storage directory must be compared as a directory, not as a String
+     * prefix. A directory whose name starts with the name of the storage
+     * directory is still outside of the storage directory.
+     */
+    @Test
+    public void testLoadSiblingDirectoryWithSamePrefix() throws Exception {
+        File siblingDir = new File(getTemporaryDirectory(), "sessions-other");
+        createSessionFile(siblingDir, "evil");
+
+        Assert.assertNull(fileStore.load("../sessions-other/evil"));
+    }
+
+
     @Test
     public void testRemovePathTraversal() throws Exception {
         File outsideFile = createSessionFile(getTemporaryDirectory(), "victim");
+        File siblingFile = createSessionFile(
+                new File(getTemporaryDirectory(), "sessions-other"), "victim");
 
         fileStore.remove("../victim");
+        fileStore.remove("../sessions-other/victim");
 
         Assert.assertTrue(outsideFile.isFile());
+        Assert.assertTrue(siblingFile.isFile());
     }
 
 
     @Test
     public void testSavePathTraversal() throws Exception {
         fileStore.save(createSession("../written"));
+        fileStore.save(createSession("../sessions-other/written"));
 
         Assert.assertFalse(new File(getTemporaryDirectory(), "written.session").exists());
+        Assert.assertFalse(new File(getTemporaryDirectory(),
+                "sessions-other/written.session").exists());
     }
 
 
