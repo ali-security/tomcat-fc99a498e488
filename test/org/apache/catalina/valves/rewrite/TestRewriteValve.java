@@ -16,9 +16,11 @@
  */
 package org.apache.catalina.valves.rewrite;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.Reader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +28,10 @@ import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import javax.servlet.ServletException;
+import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.junit.Assert;
@@ -38,6 +43,7 @@ import org.apache.catalina.servlets.DefaultServlet;
 import org.apache.catalina.startup.TesterServlet;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
+import org.apache.juli.logging.LogFactory;
 import org.apache.tomcat.util.buf.ByteChunk;
 import org.apache.tomcat.util.buf.UDecoder;
 
@@ -75,6 +81,84 @@ public class TestRewriteValve extends TomcatBaseTest {
     @Test
     public void testNonNormalizedPathRewrite() throws Exception {
         doTestRewrite("RewriteRule ^/b/(.*) /b/../a/$1", "/b/%255A", "/b/../a/%255A");
+    }
+
+    @Test
+    public void testChainMatch() throws Exception {
+        // The first rule matches so the chained (second) rule is applied to the result
+        doTestRewrite("RewriteRule ^/a(.*) /b$1 [C]\n" +
+                "RewriteRule ^/b(.*) /c$1", "/a/x", "/c/x");
+    }
+
+    @Test
+    public void testChainHeadNoMatch() throws Exception {
+        // The first rule does not match so the whole chain, including the
+        // terminal rule that would otherwise match, must be skipped. If the
+        // terminal rule were incorrectly applied the request would be rewritten
+        // to /W/x.
+        doTestRewrite("RewriteRule ^/never(.*) /c$1 [C]\n" +
+                "RewriteRule ^/c(.*) /W$1", "/c/x", "/c/x");
+    }
+
+    @Test
+    public void testChainMiddleNoMatch() throws Exception {
+        // The first rule matches but the second (chained) rule does not, so the
+        // rest of the chain, including the terminal rule, must be skipped and
+        // the result of the first rule is retained. If the terminal rule were
+        // incorrectly applied the request would be rewritten to /W/y.
+        doTestRewrite("RewriteRule ^/a(.*) /c$1 [C]\n" +
+                "RewriteRule ^/nomatch(.*) /x$1 [C]\n" +
+                "RewriteRule ^/c(.*) /W$1", "/a/y", "/c/y");
+    }
+
+    @Test
+    public void testChainHeadNoMatchAtEndOfRules() throws Exception {
+        // The first rule does not match so the rest of the chain must be
+        // skipped, even when every remaining rule has the chain flag set. If
+        // the second rule were incorrectly applied the request would be
+        // rewritten to /W/x.
+        doTestRewrite("RewriteRule ^/never(.*) /c$1 [C]\n" +
+                "RewriteRule ^/c(.*) /W$1 [C]", "/c/x", "/c/x");
+    }
+
+    @Test
+    public void testNextRestartsWithFirstRule() throws Exception {
+        // The second rule matches and has the next flag set so processing
+        // must restart with the first rule. If the first rule were skipped on
+        // restart the request would be left as /b/x.
+        doTestRewrite("RewriteRule ^/b/(.*) /c/$1\n" +
+                "RewriteRule ^/a/(.*) /b/$1 [N]", "/a/x", "/c/x");
+    }
+
+    @Test
+    public void testRedirectTrailingQuestionMark() throws Exception {
+        // A trailing '?' in the substitution prevents the original query string
+        // from being appended and must not end up in the redirect location.
+        doTestRedirect("RewriteRule ^/from/a$ /to/b? [R]", "/redirect/from/a?foo=bar", "/redirect/to/b",
+                302);
+    }
+
+    @Test(timeout = 30000)
+    public void testConfigurationReadError() throws Exception {
+        RewriteValve rewriteValve = new RewriteValve() {
+            {
+                containerLog = LogFactory.getLog(TestRewriteValve.class);
+            }
+        };
+        Reader failingReader = new Reader() {
+            @Override
+            public int read(char[] cbuf, int off, int len) throws IOException {
+                throw new IOException("Simulated read failure");
+            }
+
+            @Override
+            public void close() throws IOException {
+                // NO-OP
+            }
+        };
+        // A read error must stop parsing rather than retrying forever
+        rewriteValve.parse(new BufferedReader(failingReader));
+        Assert.assertEquals("", rewriteValve.getConfiguration());
     }
 
     // BZ 57863
@@ -624,6 +708,87 @@ public class TestRewriteValve extends TomcatBaseTest {
         doTestRewrite("RewriteRule ^/b/(rest)?$ /c/$1", "/b/", "/c/");
     }
 
+
+    @Test(timeout = 30000)
+    public void testRewriteRuleNextLoopIsBounded() throws Exception {
+        // Two next rules [N] rewriting back and forth, never reaching a
+        // state at which rewriting stops by itself
+        String config = "RewriteRule ^/c/x$ /c/y [N]\n" + "RewriteRule ^/c/y$ /c/x [N]\n";
+
+        // Rewriting must stop after a bounded number of rounds and the
+        // request must complete. It must fail closed rather than be
+        // dispatched with a URL that the remaining rules have not seen.
+        Assert.assertEquals(500, doTestNextRounds(config, "/c/x"));
+    }
+
+    @Test(timeout = 30000)
+    public void testRewriteRuleNextSelfMatchIsBounded() throws Exception {
+        // A next rule [N] at index 0 that matches its own output. The rule
+        // is applied again on every round and the URL never changes.
+        String config = "RewriteRule ^/c/(.*)$ /c/$1 [N]\n";
+
+        CountingServlet.COUNT.set(0);
+        Assert.assertEquals(500, doTestNextRounds(config, "/c/x"));
+        // Failing closed means the request is not passed to the servlet
+        Assert.assertEquals(0, CountingServlet.COUNT.get());
+    }
+
+    private static final String NEXT_THEN_FORBIDDEN =
+            "RewriteRule ^/c/a/(.*)$ /c/$1 [N]\n" + "RewriteRule ^/c/secret$ - [F]\n";
+
+    @Test(timeout = 30000)
+    public void testRewriteRuleNextWithinBoundThenForbidden() throws Exception {
+        // The next rule converges, needing one round per path segment, and
+        // the later forbidden rule applies to the final URL
+        Assert.assertEquals(403, doTestNextRounds(NEXT_THEN_FORBIDDEN, "/c/" + repeat("a/", 10) + "secret"));
+    }
+
+    @Test(timeout = 30000)
+    public void testRewriteRuleNextBeyondBoundDoesNotBypassForbidden() throws Exception {
+        // Beyond the bound the request must not reach the servlet with a
+        // URL that the forbidden rule has not been applied to
+        Assert.assertEquals(500, doTestNextRounds(NEXT_THEN_FORBIDDEN, "/c/" + repeat("a/", 1100) + "secret"));
+    }
+
+    private static String repeat(String s, int count) {
+        StringBuilder sb = new StringBuilder(s.length() * count);
+        for (int i = 0; i < count; i++) {
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    private int doTestNextRounds(String config, String path) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        RewriteValve rewriteValve = new RewriteValve();
+        ctx.getPipeline().addValve(rewriteValve);
+        rewriteValve.setConfiguration(config);
+
+        Tomcat.addServlet(ctx, "counting", new CountingServlet());
+        ctx.addServletMappingDecoded("/c/*", "counting");
+
+        tomcat.start();
+
+        ByteChunk res = new ByteChunk();
+        return methodUrl("http://localhost:" + getPort() + path, res, DEFAULT_CLIENT_TIMEOUT_MS, null, null,
+                "GET", true);
+    }
+
+    public static class CountingServlet extends TesterServlet {
+        private static final long serialVersionUID = 1L;
+
+        static final AtomicInteger COUNT = new AtomicInteger();
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
+            COUNT.incrementAndGet();
+            super.doGet(req, resp);
+        }
+    }
 
     private void doTestRewrite(String config, String request, String expectedURI) throws Exception {
         doTestRewrite(config, request, expectedURI, null);
