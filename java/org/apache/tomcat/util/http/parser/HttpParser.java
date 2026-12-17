@@ -348,6 +348,11 @@ public class HttpParser {
     }
 
 
+    public static boolean isWhiteSpace(int c) {
+        return c == 9 || c == 32;
+    }
+
+
     // Skip any LWS and position to read the next character. The next character
     // is returned as being able to 'peek()' it allows a small optimisation in
     // some cases.
