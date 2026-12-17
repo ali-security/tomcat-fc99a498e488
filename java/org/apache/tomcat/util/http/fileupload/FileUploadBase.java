@@ -139,6 +139,19 @@ public abstract class FileUploadBase {
     private long fileCountMax = -1;
 
     /**
+     * Default per part header size limit in bytes.
+     *
+     * @since FileUpload 1.6.0
+     */
+    public static final int DEFAULT_PART_HEADER_SIZE_MAX = 512;
+
+    /**
+     * The maximum permitted size, in bytes, of the headers for an individual
+     * part. A value of -1 indicates no maximum.
+     */
+    private int partHeaderSizeMax = DEFAULT_PART_HEADER_SIZE_MAX;
+
+    /**
      * The content encoding to use when reading part headers.
      */
     private String headerEncoding;
@@ -230,6 +243,26 @@ public abstract class FileUploadBase {
      */
     public void setFileCountMax(final long fileCountMax) {
         this.fileCountMax = fileCountMax;
+    }
+
+    /**
+     * Returns the maximum size, in bytes, of the headers for an individual
+     * part.
+     *
+     * @return The maximum size, in bytes, of the headers for an individual
+     *         part. A value of -1 indicates no maximum.
+     */
+    public int getPartHeaderSizeMax() {
+        return partHeaderSizeMax;
+    }
+
+    /**
+     * Sets the maximum size, in bytes, of the headers for an individual part.
+     *
+     * @param partHeaderSizeMax The new limit. {@code -1} means no limit.
+     */
+    public void setPartHeaderSizeMax(final int partHeaderSizeMax) {
+        this.partHeaderSizeMax = partHeaderSizeMax;
     }
 
     /**
@@ -868,6 +901,7 @@ public abstract class FileUploadBase {
                         String.format("The boundary specified in the %s header is too long", CONTENT_TYPE), iae);
             }
             multi.setHeaderEncoding(charEncoding);
+            multi.setPartHeaderSizeMax(getPartHeaderSizeMax());
 
             skipPreamble = true;
             findNextItem();

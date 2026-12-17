@@ -2909,6 +2909,7 @@ public class Request implements org.apache.catalina.servlet4preview.http.HttpSer
             upload.setFileItemFactory(factory);
             upload.setFileSizeMax(mce.getMaxFileSize());
             upload.setSizeMax(mce.getMaxRequestSize());
+            upload.setPartHeaderSizeMax(getConnector().getMaxPartHeaderSize());
             int partLimit = getConnector().getMaxParameterCount();
             if (partLimit > -1) {
                 partLimit = partLimit - parameters.size();
