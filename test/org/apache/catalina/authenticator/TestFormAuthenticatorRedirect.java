@@ -41,6 +41,28 @@ public class TestFormAuthenticatorRedirect {
     }
 
 
+    /*
+     * Browsers treat \ as / so a leading \ must not result in a protocol
+     * relative redirect either.
+     */
+    @Test
+    public void testProtocolRelativeRedirectBackslash01() {
+        doTest("/\\evil.example.com/foo", null, "/evil.example.com/foo");
+    }
+
+
+    @Test
+    public void testProtocolRelativeRedirectBackslash02() {
+        doTest("\\\\evil.example.com/foo", "a=b", "/evil.example.com/foo?a=b");
+    }
+
+
+    @Test
+    public void testProtocolRelativeRedirectBackslash03() {
+        doTest("//\\/\\evil.example.com/foo", null, "/evil.example.com/foo");
+    }
+
+
     @Test
     public void testNormalRedirect() {
         doTest("/app/protected", "a=b", "/app/protected?a=b");
@@ -66,5 +88,7 @@ public class TestFormAuthenticatorRedirect {
         String redirect = new FormAuthenticator().savedRequestURL(session);
         Assert.assertEquals(expected, redirect);
         Assert.assertFalse(redirect.startsWith("//"));
+        Assert.assertFalse(redirect.startsWith("/\\"));
+        Assert.assertFalse(redirect.startsWith("\\"));
     }
 }
